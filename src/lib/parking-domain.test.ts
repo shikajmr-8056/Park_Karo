@@ -4,6 +4,7 @@ import {
   calculateParkingCharge,
   calculateVehicleAllocation,
   DEFAULT_TARIFFS,
+  extendParkingSession,
   VEHICLE_BAY_DIMENSIONS,
 } from "./parking-domain";
 
@@ -25,5 +26,16 @@ describe("parking allocation and tariff rules", () => {
     expect(calculateParkingCharge(2, DEFAULT_TARIFFS["four-wheeler"])).toBe(90);
     expect(calculateParkingCharge(6, DEFAULT_TARIFFS["four-wheeler"])).toBe(165);
     expect(calculateParkingCharge(24, DEFAULT_TARIFFS["four-wheeler"])).toBe(360);
+  });
+
+  it("extends a session by one hour and recalculates the total without exceeding one day", () => {
+    expect(extendParkingSession(3, DEFAULT_TARIFFS["four-wheeler"])).toEqual({
+      durationHours: 4,
+      amount: 115,
+    });
+    expect(extendParkingSession(24, DEFAULT_TARIFFS["four-wheeler"])).toEqual({
+      durationHours: 24,
+      amount: 360,
+    });
   });
 });

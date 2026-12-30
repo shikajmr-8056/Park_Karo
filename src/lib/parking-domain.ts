@@ -67,6 +67,16 @@ export function calculateParkingCharge(durationHours: number, tariff: Tariff) {
   return Math.min(uncappedCharge, tariff.dailyMaximum);
 }
 
+export function extendParkingSession(durationHours: number, tariff: Tariff) {
+  const currentHours = Math.max(1, Math.ceil(Number.isFinite(durationHours) ? durationHours : 1));
+  const nextDurationHours = Math.min(24, currentHours + 1);
+
+  return {
+    durationHours: nextDurationHours,
+    amount: calculateParkingCharge(nextDurationHours, tariff),
+  };
+}
+
 export function createDemoBays(): ParkingBay[] {
   const floors = ["B1", "B2", "B3"] as const;
   const statuses: BayStatus[] = [

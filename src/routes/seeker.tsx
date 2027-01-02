@@ -11,20 +11,40 @@ import {
   Download,
   IndianRupee,
   Loader2,
+  LogOut,
   Map as MapIcon,
   MapPin,
   Navigation,
   Plus,
   QrCode,
+  Radar,
   Receipt,
   Search,
   Timer,
+  Trash2,
+  User,
   WifiOff,
 } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
 import { toast } from "sonner";
 
+import { BookingCheckoutModal } from "@/components/parkkaro/booking-checkout-modal";
 import { ParkKaroMap, type MapCenterLocation } from "@/components/parkkaro/parkkaro-map";
+import { PassCard } from "@/components/parkkaro/pass-card";
+import { SeekerHeader, SeekerMobileNav } from "@/components/parkkaro/seeker-header";
+import {
+  cancelOrNoShowBookingServer,
+  createExtraTimeOrderServer,
+  getBookingsAndReceiptsServer,
+  listPlacesServer,
+  reportSpotTakenServer,
+} from "@/lib/parkkaro-api";
+import type {
+  RazorpayOrderView,
+  ReceiptBundle,
+  ServerPayment,
+  ServerPlace,
+} from "@/lib/parkkaro-types";
 import {
   type AppUiState,
   DemoPill,
@@ -64,20 +84,27 @@ import {
   loadSavedVehicles,
   loadSeekerBookings,
   loadSeekerLots,
+  loadSeekerProfile,
   loadSeekerSearch,
   saveActiveVehicle,
+  saveSavedVehicles,
   saveSeekerBookings,
   saveSeekerLots,
+  saveSeekerProfile,
   saveSeekerSearch,
+  type SeekerProfile,
 } from "@/lib/seeker-store";
 import { cn } from "@/lib/utils";
 
-type SeekerTab = "explore" | "pass" | "history";
+type SeekerTab = "explore" | "pass" | "history" | "profile";
 
 export const Route = createFileRoute("/seeker")({
   validateSearch: (search: Record<string, unknown>): { tab?: SeekerTab } => ({
     tab:
-      search["tab"] === "pass" || search["tab"] === "history" || search["tab"] === "explore"
+      search["tab"] === "pass" ||
+      search["tab"] === "history" ||
+      search["tab"] === "profile" ||
+      search["tab"] === "explore"
         ? search["tab"]
         : "explore",
   }),
@@ -118,6 +145,18 @@ function SeekerPage() {
   const [receiptBooking, setReceiptBooking] = useState<SeekerBookingRecord | null>(null);
   const [elapsedSeconds, setElapsedSeconds] = useState(4938);
   const [vehicleModalOpen, setVehicleModalOpen] = useState(false);
+  const [profile, setProfile] = useState<SeekerProfile>({
+    name: "Driver",
+    phone: "+91 98765 43210",
+    email: "",
+  });
+  const [newVehType, setNewVehType] = useState<VehicleCategory>("two-wheeler");
+  const [newVehPlate, setNewVehPlate] = useState("");
+  const [newVehModel, setNewVehModel] = useState("");
+
+  useEffect(() => {
+    setProfile(loadSeekerProfile());
+  }, []);
 
   // Real location & 500m radius OpenStreetMap parking lookup state
   const [centerLocation, setCenterLocation] = useState<MapCenterLocation | null>(null);
@@ -128,6 +167,31 @@ function SeekerPage() {
   const [suggestions, setSuggestions] = useState<GeoPlace[]>([]);
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [realModeActive, setRealModeActive] = useState(false);
+
+  // Server-backed passes, receipts & payment history
+  const [serverReceipts, setServerReceipts] = useState<ReceiptBundle[]>([]);
+  const [serverPayments, setServerPayments] = useState<ServerPayment[]>([]);
+  const [serverPlaces, setServerPlaces] = useState<ServerPlace[]>([]);
+  const [extraOrder, setExtraOrder] = useState<RazorpayOrderView | null>(null);
+  const [extraModalOpen, setExtraModalOpen] = useState(false);
+
+  const refreshServerData = async () => {
+    try {
+      const [bundle, placeList] = await Promise.all([
+        getBookingsAndReceiptsServer(),
+        listPlacesServer(),
+      ]);
+      setServerReceipts(bundle.receipts);
+      setServerPayments(bundle.payments);
+      setServerPlaces(placeList);
+    } catch {
+      // keep existing offline display
+    }
+  };
+
+  useEffect(() => {
+    void refreshServerData();
+  }, [tab]);
 
   const loadRealParkingAt = async (
     lat: number,
@@ -365,94 +429,19 @@ function SeekerPage() {
   };
 
   return (
-    <div className="min-h-screen w-full max-w-full overflow-x-clip bg-pk-canvas pb-20 text-pk-ink md:pb-8">
-      {/* Top header */}
-      <header className="sticky top-0 z-40 w-full border-b border-pk-line bg-white/95 backdrop-blur-md">
-        <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-2 px-3.5 sm:h-16 sm:gap-3 sm:px-6">
-          <div className="flex items-center gap-3">
-            <Link to="/">
-              <ParkKaroLogo size="sm" />
-            </Link>
-            <DemoPill label="Seeker" className="hidden sm:inline-flex" />
-          </div>
-
-          <nav className="hidden items-center gap-1 rounded-full border border-pk-line bg-pk-canvas p-1 md:flex">
-            {(
-              [
-                { id: "explore", label: "Find parking", icon: MapIcon },
-                { id: "pass", label: "Active pass", icon: QrCode },
-                { id: "history", label: "History & receipts", icon: Receipt },
-              ] as const
-            ).map((item) => {
-              const Icon = item.icon;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => goToTab(item.id)}
-                  className={cn(
-                    "inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-semibold transition cursor-pointer",
-                    tab === item.id
-                      ? "bg-pk-green-dark text-white"
-                      : "text-pk-muted hover:text-pk-ink",
-                  )}
-                >
-                  <Icon className="h-3.5 w-3.5" />
-                  {item.label}
-                </button>
-              );
-            })}
-          </nav>
-
-          <div className="flex items-center gap-2">
-            <div className="inline-flex rounded-full border border-pk-line bg-pk-canvas p-0.5 sm:p-1">
-              <button
-                type="button"
-                aria-label="Bike"
-                onClick={() => {
-                  setVehicle("two-wheeler");
-                  saveActiveVehicle({ category: "two-wheeler", plate, model: modelName });
-                }}
-                className={cn(
-                  "inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-semibold transition sm:gap-1.5 sm:px-3 sm:py-1 cursor-pointer",
-                  vehicle === "two-wheeler"
-                    ? "bg-pk-green-dark text-white"
-                    : "text-pk-muted hover:text-pk-ink",
-                )}
-              >
-                <Bike className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Bike</span>
-              </button>
-              <button
-                type="button"
-                aria-label="Car"
-                onClick={() => {
-                  setVehicle("four-wheeler");
-                  saveActiveVehicle({ category: "four-wheeler", plate, model: modelName });
-                }}
-                className={cn(
-                  "inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-semibold transition sm:gap-1.5 sm:px-3 sm:py-1 cursor-pointer",
-                  vehicle === "four-wheeler"
-                    ? "bg-pk-green-dark text-white"
-                    : "text-pk-muted hover:text-pk-ink",
-                )}
-              >
-                <CarFront className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Car</span>
-              </button>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => setVehicleModalOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-full border border-pk-line bg-pk-pale/55 px-2.5 py-1.5 text-xs font-semibold text-pk-green-dark transition hover:bg-pk-pale sm:px-3 cursor-pointer"
-            >
-              <span className="hidden sm:inline">{plate}</span>
-              <span className="sm:hidden">{plate.split(" ").slice(-1)[0] || plate}</span>
-            </button>
-          </div>
-        </div>
-      </header>
+    <div className="min-h-screen w-full max-w-full overflow-x-clip bg-pk-canvas pb-24 text-pk-ink md:pb-8">
+      {/* Shared Seeker Header */}
+      <SeekerHeader
+        active={tab}
+        vehicle={vehicle}
+        plate={plate}
+        onSelectSeekerTab={goToTab}
+        onClickPlate={() => setVehicleModalOpen(true)}
+        onChangeVehicle={(nextVehicle) => {
+          setVehicle(nextVehicle);
+          saveActiveVehicle({ category: nextVehicle, plate, model: modelName });
+        }}
+      />
 
       <main
         className={cn(
@@ -712,8 +701,8 @@ function SeekerPage() {
           </div>
         )}
 
-        {/* TAB 2: OFFLINE-READY QR PASS & ACTIVE TIMER */}
-        {tab === "pass" && activeBooking && (
+        {/* TAB 2: OFFLINE-READY QR PASS & ACTIVE TIMER (fallback only when no server pass) */}
+        {tab === "pass" && !serverReceipts.some((r) => r.pass) && activeBooking && (
           <div className="mx-auto grid max-w-4xl gap-5 md:grid-cols-[0.95fr_1.05fr]">
             {/* Offline QR Pass */}
             <div className="rounded-[2rem] border border-pk-line bg-card p-6 text-center shadow-sm">
@@ -834,16 +823,138 @@ function SeekerPage() {
           </div>
         )}
 
-        {/* TAB 3: HISTORY & RECEIPTS */}
+        {/* TAB 2: SERVER PASS QR (fallback to local card if empty) */}
+        {tab === "pass" && serverReceipts.some((r) => r.pass) && (
+          <div className="mx-auto max-w-2xl space-y-4">
+            {serverReceipts
+              .filter((r) => r.pass)
+              .slice(0, 3)
+              .map(({ booking, pass }) => (
+                <PassCard
+                  key={pass!.id}
+                  booking={booking}
+                  pass={pass!}
+                  onCancelBeforeArrival={async () => {
+                    const res = await cancelOrNoShowBookingServer({
+                      data: { bookingId: booking.id, reason: "cancel_before_arrival" },
+                    });
+                    if (!res.ok) {
+                      toast.error(res.error);
+                    } else {
+                      toast.success(
+                        `Cancelled. Refunded ${formatCurrency(res.refundAmount)}, kept ${formatCurrency(res.keptFee)} pre-booking fee.`,
+                      );
+                      void refreshServerData();
+                    }
+                  }}
+                  onSpotTakenMove={async () => {
+                    const res = await reportSpotTakenServer({
+                      data: { bookingId: booking.id, action: "move" },
+                    });
+                    if (!res.ok) toast.error(res.error);
+                    else if ("movedToBay" in res) {
+                      toast.success(`Moved you to free spot ${res.movedToBay}.`);
+                      void refreshServerData();
+                    }
+                  }}
+                  onSpotTakenRefund={async () => {
+                    const res = await reportSpotTakenServer({
+                      data: { bookingId: booking.id, action: "refund" },
+                    });
+                    if (!res.ok) toast.error(res.error);
+                    else if ("refundAmount" in res) {
+                      toast.success(`Full refund issued: ${formatCurrency(res.refundAmount)}.`);
+                      void refreshServerData();
+                    }
+                  }}
+                  onPayExtraTime={async () => {
+                    const res = await createExtraTimeOrderServer({
+                      data: { bookingId: booking.id },
+                    });
+                    if (!res.ok) toast.error(res.error);
+                    else {
+                      setExtraOrder(res.order);
+                      setExtraModalOpen(true);
+                    }
+                  }}
+                />
+              ))}
+
+            {serverPlaces.length > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-pk-line bg-white p-4 text-xs">
+                <span className="text-pk-muted">
+                  Want to check spots before your next trip?
+                </span>
+                <Link
+                  to="/radar"
+                  className="inline-flex items-center gap-1.5 rounded-full bg-pk-pale px-3.5 py-1.5 font-semibold text-pk-green-dark hover:bg-pk-line/70"
+                >
+                  <Radar className="h-3.5 w-3.5" /> Open Spot Radar
+                </Link>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* TAB 3: PAYMENT HISTORY & RECEIPTS */}
         {tab === "history" && (
           <div className="mx-auto max-w-4xl space-y-4">
             <div className="flex items-center justify-between">
               <div>
-                <h2 className="text-xl font-bold text-pk-ink">History &amp; receipts</h2>
-                <p className="text-xs text-pk-muted">Your past bookings and receipts.</p>
+                <h2 className="text-xl font-bold text-pk-ink">Payment history &amp; receipts</h2>
+                <p className="text-xs text-pk-muted">
+                  Every booking payment, extra-time charge, failed attempt, and refund.
+                </p>
               </div>
-              <DemoPill label="Receipts" />
+              <DemoPill label="Server receipts" />
             </div>
+
+            {serverPayments.length > 0 && (
+              <div className="space-y-2.5">
+                {serverPayments.map((pay) => (
+                  <div
+                    key={pay.id}
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-pk-line bg-card p-4 text-xs"
+                  >
+                    <div className="space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-bold text-pk-ink">{pay.lotName}</span>
+                        <span className="text-pk-muted">Spot {pay.bayNumber}</span>
+                        <span
+                          className={cn(
+                            "rounded-full px-2 py-0.5 text-[10px] font-bold capitalize",
+                            pay.status === "paid"
+                              ? "bg-slot-available-bg text-slot-available"
+                              : pay.status === "refunded"
+                                ? "bg-pk-pale text-pk-green-dark"
+                                : "bg-slot-occupied-bg text-slot-occupied",
+                          )}
+                        >
+                          {pay.kind === "extra_time" ? "Extra time" : pay.status}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-pk-muted">
+                        {pay.id} · Order {pay.orderId}
+                        {pay.reason ? ` · ${pay.reason}` : ""}
+                      </p>
+                    </div>
+                    <p
+                      className={cn(
+                        "text-base font-bold",
+                        pay.kind === "refund"
+                          ? "text-pk-green-dark"
+                          : pay.status === "failed"
+                            ? "text-slot-occupied"
+                            : "text-pk-ink",
+                      )}
+                    >
+                      {pay.kind === "refund" ? "+" : ""}
+                      {formatCurrency(pay.amount)}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            )}
 
             {bookings.map((b) => (
               <div
@@ -895,34 +1006,291 @@ function SeekerPage() {
             ))}
           </div>
         )}
+
+        {/* TAB 4: PROFILE */}
+        {tab === "profile" && (
+          <div className="mx-auto max-w-3xl space-y-5">
+            {/* Profile hero card */}
+            <div className="flex flex-wrap items-center justify-between gap-4 rounded-3xl border border-pk-line bg-card p-6">
+              <div className="flex items-center gap-4">
+                <span className="grid h-14 w-14 shrink-0 place-items-center rounded-full bg-pk-green-dark text-xl font-bold text-white shadow-sm">
+                  {(profile.name.trim()[0] ?? "D").toUpperCase()}
+                </span>
+                <div>
+                  <h2 className="text-xl font-bold text-pk-ink">{profile.name || "Driver"}</h2>
+                  <p className="text-xs text-pk-muted">{profile.phone}</p>
+                  {profile.email && <p className="text-xs text-pk-muted">{profile.email}</p>}
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  toast.success("Signed out.");
+                  void navigate({ to: "/login", search: { role: "seeker", mode: "signin" } });
+                }}
+                className="inline-flex items-center gap-1.5 rounded-full border border-pk-line bg-white px-4 py-2 text-xs font-semibold text-pk-ink hover:bg-pk-canvas cursor-pointer"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                Sign out
+              </button>
+            </div>
+
+            {/* Quick stats from server receipts */}
+            <div className="grid grid-cols-3 gap-3">
+              <div className="rounded-2xl border border-pk-line bg-card p-4 text-center">
+                <p className="text-2xl font-bold text-pk-ink tabular-nums">
+                  {serverReceipts.length}
+                </p>
+                <p className="text-[11px] font-medium text-pk-muted">Bookings</p>
+              </div>
+              <div className="rounded-2xl border border-pk-line bg-card p-4 text-center">
+                <p className="text-2xl font-bold text-pk-green-dark tabular-nums">
+                  {serverReceipts.filter((r) => r.pass?.active).length}
+                </p>
+                <p className="text-[11px] font-medium text-pk-muted">Active passes</p>
+              </div>
+              <div className="rounded-2xl border border-pk-line bg-card p-4 text-center">
+                <p className="text-2xl font-bold text-pk-ink tabular-nums">
+                  {formatCurrency(
+                    serverPayments
+                      .filter((p) => p.status === "paid")
+                      .reduce((acc, p) => acc + p.amount, 0),
+                  )}
+                </p>
+                <p className="text-[11px] font-medium text-pk-muted">Total paid</p>
+              </div>
+            </div>
+
+            {/* Edit personal details */}
+            <div className="rounded-3xl border border-pk-line bg-card p-6 space-y-4">
+              <div className="flex items-center gap-2">
+                <User className="h-4 w-4 text-pk-green" />
+                <h3 className="text-base font-bold text-pk-ink">Your details</h3>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <label htmlFor="seeker-name" className="text-xs font-semibold text-pk-muted">
+                    Full name
+                  </label>
+                  <Input
+                    id="seeker-name"
+                    value={profile.name}
+                    onChange={(e) => setProfile((p) => ({ ...p, name: e.target.value }))}
+                    placeholder="Your name"
+                    className="h-11 rounded-2xl"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label htmlFor="seeker-phone" className="text-xs font-semibold text-pk-muted">
+                    Mobile number
+                  </label>
+                  <Input
+                    id="seeker-phone"
+                    value={profile.phone}
+                    onChange={(e) => setProfile((p) => ({ ...p, phone: e.target.value }))}
+                    placeholder="+91 98765 43210"
+                    className="h-11 rounded-2xl"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label htmlFor="seeker-email" className="text-xs font-semibold text-pk-muted">
+                  Email (optional, for receipts)
+                </label>
+                <Input
+                  id="seeker-email"
+                  type="email"
+                  value={profile.email}
+                  onChange={(e) => setProfile((p) => ({ ...p, email: e.target.value }))}
+                  placeholder="you@example.com"
+                  className="h-11 rounded-2xl"
+                />
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  saveSeekerProfile(profile);
+                  toast.success("Profile saved.");
+                }}
+                className="pk-btn-gradient h-10 rounded-full px-6 text-xs font-semibold text-white cursor-pointer"
+              >
+                Save details
+              </button>
+            </div>
+
+            {/* Your vehicles (up to 2) */}
+            <div className="rounded-3xl border border-pk-line bg-card p-6 space-y-4">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="text-base font-bold text-pk-ink">Your vehicles</h3>
+                  <p className="text-xs text-pk-muted">Save up to 2 bikes or cars.</p>
+                </div>
+                <span className="rounded-full bg-pk-pale px-2.5 py-0.5 text-[11px] font-bold text-pk-green-dark">
+                  {savedVehicles.length}/2 saved
+                </span>
+              </div>
+
+              {savedVehicles.length > 0 && (
+                <div className="space-y-2.5">
+                  {savedVehicles.map((v, idx) => (
+                    <div
+                      key={`${v.plate}-${idx}`}
+                      className={cn(
+                        "flex flex-wrap items-center justify-between gap-3 rounded-2xl border p-3.5",
+                        plate === v.plate
+                          ? "border-pk-green bg-pk-pale/55"
+                          : "border-pk-line bg-pk-canvas/60",
+                      )}
+                    >
+                      <div className="flex items-center gap-3">
+                        <span className="grid h-10 w-10 place-items-center rounded-xl bg-white text-pk-green-dark border border-pk-line">
+                          {v.category === "two-wheeler" ? (
+                            <Bike className="h-4 w-4" />
+                          ) : (
+                            <CarFront className="h-4 w-4" />
+                          )}
+                        </span>
+                        <div>
+                          <p className="text-sm font-bold text-pk-ink">{v.model || (v.category === "two-wheeler" ? "Bike" : "Car")}</p>
+                          <p className="font-mono text-xs text-pk-muted">{v.plate}</p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setVehicle(v.category);
+                            setPlate(v.plate);
+                            setModelName(v.model);
+                            saveActiveVehicle(v);
+                            toast.success(`Using ${v.plate}.`);
+                          }}
+                          className={cn(
+                            "rounded-full px-3 py-1.5 text-[11px] font-semibold cursor-pointer",
+                            plate === v.plate
+                              ? "bg-pk-green-dark text-white"
+                              : "border border-pk-line bg-white text-pk-ink hover:bg-pk-pale",
+                          )}
+                        >
+                          {plate === v.plate ? "Active" : "Use"}
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`Remove ${v.plate}`}
+                          onClick={() => {
+                            const next = savedVehicles.filter((_, i) => i !== idx);
+                            setSavedVehicles(next);
+                            saveSavedVehicles(next);
+                            toast.success(`Removed ${v.plate}.`);
+                          }}
+                          className="grid h-8 w-8 place-items-center rounded-full border border-pk-line bg-white text-pk-muted hover:text-slot-occupied cursor-pointer"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {savedVehicles.length < 2 && (
+                <div className="space-y-3 rounded-2xl border border-dashed border-pk-line bg-pk-canvas/45 p-4">
+                  <div className="inline-flex rounded-full border border-pk-line bg-white p-0.5">
+                    <button
+                      type="button"
+                      onClick={() => setNewVehType("two-wheeler")}
+                      className={cn(
+                        "inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-semibold cursor-pointer",
+                        newVehType === "two-wheeler"
+                          ? "bg-pk-green-dark text-white"
+                          : "text-pk-muted",
+                      )}
+                    >
+                      <Bike className="h-3.5 w-3.5" /> Bike
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setNewVehType("four-wheeler")}
+                      className={cn(
+                        "inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-semibold cursor-pointer",
+                        newVehType === "four-wheeler"
+                          ? "bg-pk-green-dark text-white"
+                          : "text-pk-muted",
+                      )}
+                    >
+                      <CarFront className="h-3.5 w-3.5" /> Car
+                    </button>
+                  </div>
+                  <div className="grid gap-2.5 sm:grid-cols-2">
+                    <Input
+                      value={newVehPlate}
+                      onChange={(e) => setNewVehPlate(e.target.value.toUpperCase())}
+                      placeholder="Number plate (e.g. KA 11 AB 1234)"
+                      className="h-10 rounded-xl font-mono uppercase"
+                    />
+                    <Input
+                      value={newVehModel}
+                      onChange={(e) => setNewVehModel(e.target.value)}
+                      placeholder="Model (e.g. Honda Activa)"
+                      className="h-10 rounded-xl"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const cleanPlate = newVehPlate.trim().toUpperCase();
+                      if (cleanPlate.length < 4) {
+                        toast.error("Enter a valid vehicle number.");
+                        return;
+                      }
+                      const entry = {
+                        category: newVehType,
+                        plate: cleanPlate,
+                        model: newVehModel.trim() || (newVehType === "two-wheeler" ? "Bike" : "Car"),
+                      };
+                      const next = [...savedVehicles, entry].slice(0, 2);
+                      setSavedVehicles(next);
+                      saveSavedVehicles(next);
+                      setVehicle(entry.category);
+                      setPlate(entry.plate);
+                      setModelName(entry.model);
+                      saveActiveVehicle(entry);
+                      setNewVehPlate("");
+                      setNewVehModel("");
+                      toast.success(`Added ${entry.plate}.`);
+                    }}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-full bg-pk-green-dark px-4 text-xs font-semibold text-white cursor-pointer"
+                  >
+                    <Plus className="h-3.5 w-3.5" /> Add vehicle
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
       </main>
 
-      {/* Mobile Bottom Nav */}
-      <nav className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-3 border-t border-pk-line bg-white/95 py-2 backdrop-blur-md md:hidden">
-        {(
-          [
-            { id: "explore", label: "Explore", icon: MapIcon },
-            { id: "pass", label: "QR Pass", icon: QrCode },
-            { id: "history", label: "Receipts", icon: Receipt },
-          ] as const
-        ).map((item) => {
-          const Icon = item.icon;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => goToTab(item.id)}
-              className={cn(
-                "flex flex-col items-center gap-1 text-[10px] font-semibold cursor-pointer",
-                tab === item.id ? "text-pk-green-dark" : "text-pk-muted",
-              )}
-            >
-              <Icon className="h-5 w-5" />
-              {item.label}
-            </button>
-          );
-        })}
-      </nav>
+      {/* Shared Mobile Bottom Nav */}
+      <SeekerMobileNav active={tab} onSelectSeekerTab={goToTab} />
+
+      <BookingCheckoutModal
+        open={extraModalOpen}
+        onOpenChange={setExtraModalOpen}
+        order={extraOrder}
+        summaryTitle="Pay extra parking time before exit."
+        parkingCharge={extraOrder?.amountRupees ?? 0}
+        preBookingFee={0}
+        onSuccess={() => {
+          toast.success("Extra time paid! Your pass is cleared for exit.");
+          void refreshServerData();
+        }}
+        onFailed={(msg) => toast.error(msg)}
+      />
 
       {/* Vehicle Setup Dialog */}
       <Dialog open={vehicleModalOpen} onOpenChange={setVehicleModalOpen}>

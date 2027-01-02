@@ -15,7 +15,14 @@ const KEYS = {
   activeVehicle: "pk_seeker_vehicle",
   vehiclesList: "pk_seeker_vehicles",
   activeStartedAt: "pk_seeker_active_started_at",
+  profile: "pk_seeker_profile",
 } as const;
+
+export interface SeekerProfile {
+  name: string;
+  phone: string;
+  email: string;
+}
 
 export interface SeekerSearchContext {
   query: string;
@@ -116,6 +123,23 @@ export function loadActiveVehicle(): StoredVehicle {
 
 export function saveActiveVehicle(vehicle: StoredVehicle) {
   safeWrite(KEYS.activeVehicle, vehicle);
+}
+
+export function saveSavedVehicles(vehicles: StoredVehicle[]) {
+  safeWrite(KEYS.vehiclesList, vehicles.slice(0, 2));
+}
+
+export function loadSeekerProfile(): SeekerProfile {
+  const saved = safeRead<Partial<SeekerProfile>>(KEYS.profile);
+  return {
+    name: saved?.name ?? "Driver",
+    phone: saved?.phone ?? "+91 98765 43210",
+    email: saved?.email ?? "",
+  };
+}
+
+export function saveSeekerProfile(profile: SeekerProfile) {
+  safeWrite(KEYS.profile, profile);
 }
 
 export function markActiveBookingStartedNow() {

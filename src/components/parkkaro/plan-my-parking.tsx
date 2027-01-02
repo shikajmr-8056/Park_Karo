@@ -63,7 +63,7 @@ import {
   type Tariff,
   type VehicleCategory,
 } from "@/lib/parking-domain";
-import { DEMO_LOTS, type DemoLot, type FloorCode } from "@/lib/parkkaro-data";
+import { DEMO_LOTS, type DemoLot, type FloorCode, type SlotVisualStatus } from "@/lib/parkkaro-data";
 import {
   saveCustomOwnerLot,
   saveOwnerPlanRecord,
@@ -252,13 +252,15 @@ export function draftFromSavedRecord(record: SavedOwnerPlanRecord): PlannerDraft
 
 // ---------- Scaled SVG Layout & Boundary Renderer ----------
 
-function ScaledLayoutSvg({
+export function ScaledLayoutSvg({
   boundary,
   gates,
   blockedZones,
   lanes,
   spots,
   selectedSpotId,
+  spotStatuses,
+  dimmedSpotIds,
   onSelectSpot,
   compact = false,
   showGrid = false,
@@ -270,6 +272,8 @@ function ScaledLayoutSvg({
   lanes?: FloorLayoutOption["lanes"];
   spots?: PlannedSpot[];
   selectedSpotId?: string | null | undefined;
+  spotStatuses?: Record<string, SlotVisualStatus> | undefined;
+  dimmedSpotIds?: Set<string> | undefined;
   onSelectSpot?: ((spotId: string) => void) | undefined;
   compact?: boolean | undefined;
   showGrid?: boolean | undefined;
@@ -409,24 +413,48 @@ function ScaledLayoutSvg({
       {spots?.map((spot) => {
         const isBike = spot.category === "two-wheeler";
         const isSelected = spot.id === selectedSpotId;
-        const fill = isSelected ? "#f59e0b" : isBike ? "#d7f3e5" : "#cfe6df";
-        const stroke = isSelected ? "#92400e" : isBike ? "#1d8c61" : "#15463b";
+        const isDimmed = Boolean(dimmedSpotIds?.has(spot.id));
+        const status = spotStatuses?.[spot.code];
+
+        let fill = isBike ? "#d7f3e5" : "#cfe6df";
+        let stroke = isBike ? "#1d8c61" : "#15463b";
+        if (status === "available") {
+          fill = "#d4f4e3";
+          stroke = "#1b7e58";
+        } else if (status === "occupied") {
+          fill = "#fce4e1";
+          stroke = "#b9382c";
+        } else if (status === "reserved") {
+          fill = "#fde8be";
+          stroke = "#b77110";
+        } else if (status === "blocked") {
+          fill = "#e5e9eb";
+          stroke = "#5f7073";
+        }
+        if (isSelected) {
+          stroke = "#0f372e";
+        }
+
         return (
           <g
             key={spot.id}
             transform={`translate(${spot.cx}, ${spot.cy}) rotate(${spot.angleDeg})`}
             onClick={() => onSelectSpot?.(spot.id)}
-            style={onSelectSpot ? { cursor: "pointer" } : undefined}
+            style={{
+              cursor: onSelectSpot ? "pointer" : undefined,
+              opacity: isDimmed ? 0.25 : 1,
+              transition: "opacity 160ms ease",
+            }}
           >
             <rect
               x={-spot.width / 2}
               y={-spot.length / 2}
               width={spot.width}
               height={spot.length}
-              rx={0.12}
+              rx={0.14}
               fill={fill}
               stroke={stroke}
-              strokeWidth={isSelected ? 0.22 : 0.12}
+              strokeWidth={isSelected ? 0.28 : 0.14}
             />
             {!compact && (
               <text
@@ -436,7 +464,7 @@ function ScaledLayoutSvg({
                 dominantBaseline="central"
                 fontSize={isBike ? 0.48 : 0.65}
                 fontWeight={700}
-                fill={isSelected ? "#451a03" : stroke}
+                fill={isSelected ? "#0f372e" : stroke}
               >
                 {spot.code}
               </text>

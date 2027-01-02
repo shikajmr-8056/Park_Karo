@@ -1,46 +1,35 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 import {
-  Ban,
   Bike,
   Building2,
   CarFront,
-  CheckCircle2,
-  Clock3,
   FileText,
-  IndianRupee,
   Layers3,
   LayoutDashboard,
   Map as MapIcon,
   MapPin,
-  Plus,
   Radio,
+  ScanLine,
   ShieldCheck,
   SlidersHorizontal,
   Upload,
 } from "lucide-react";
-import {
-  Area,
-  AreaChart,
-  CartesianGrid,
-  ResponsiveContainer,
-  Tooltip as ChartTooltip,
-  XAxis,
-  YAxis,
-} from "recharts";
 import { toast } from "sonner";
 
 import {
   DemoPill,
-  FloorSlotGrid,
   ParkKaroLogo,
-  SlotLegend,
-  SLOT_STATUS_META,
 } from "@/components/parkkaro/parkkaro-shared";
+import { OwnerAnalyticsDashboard } from "@/components/parkkaro/owner-analytics-dashboard";
+import { OwnerScanPanel } from "@/components/parkkaro/owner-scan-panel";
+import { OwnerSlotManager } from "@/components/parkkaro/owner-slot-manager";
 import {
   draftFromSavedRecord,
   PlanMyParkingFlow,
 } from "@/components/parkkaro/plan-my-parking";
+import { listPlacesServer, updatePlaceSettingsServer } from "@/lib/parkkaro-api";
+import type { ServerPlace } from "@/lib/parkkaro-types";
 import {
   loadCustomOwnerLots,
   loadOwnerPlanRecords,
@@ -53,15 +42,11 @@ import { Label } from "@/components/ui/label";
 import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import {
-  countSlots,
   DEMO_LOTS,
-  DEMO_WEEKLY_ANALYTICS,
   type DemoLot,
-  type DemoSlot,
   type FloorCode,
   INITIAL_OWNER_DEVICES,
   type OwnerDevice,
-  type SlotVisualStatus,
 } from "@/lib/parkkaro-data";
 import {
   calculateParkingCharge,
@@ -72,23 +57,19 @@ import {
 } from "@/lib/parking-domain";
 import { cn } from "@/lib/utils";
 
-type OwnerTab = "dashboard" | "planner" | "property" | "bays" | "pricing" | "devices";
+type OwnerTab = "dashboard" | "property" | "spots" | "scan" | "devices";
 
-const OWNER_TABS: readonly OwnerTab[] = [
-  "dashboard",
-  "planner",
-  "property",
-  "bays",
-  "pricing",
-  "devices",
-];
+function normalizeOwnerTab(raw: unknown): OwnerTab {
+  if (raw === "planner" || raw === "property") return "property";
+  if (raw === "bays" || raw === "pricing" || raw === "spots") return "spots";
+  if (raw === "scan") return "scan";
+  if (raw === "devices") return "devices";
+  return "dashboard";
+}
 
 export const Route = createFileRoute("/owner")({
   validateSearch: (search: Record<string, unknown>): { tab?: OwnerTab } => ({
-    tab:
-      typeof search["tab"] === "string" && (OWNER_TABS as readonly string[]).includes(search["tab"])
-        ? (search["tab"] as OwnerTab)
-        : "dashboard",
+    tab: normalizeOwnerTab(search["tab"]),
   }),
   head: () => ({
     meta: [
@@ -114,7 +95,7 @@ function OwnerPage() {
   });
   const [activeLotId, setActiveLotId] = useState<string>(DEMO_LOTS[0]!.id);
   const [activeFloor, setActiveFloor] = useState<FloorCode>("B1");
-  const [selectedBayId, setSelectedBayId] = useState<string | null>(null);
+  const [propertyView, setPropertyView] = useState<"plan" | "quick">("plan");
 
   // Hydrate owner-submitted plans & custom lots from sessionStorage
   useEffect(() => {
@@ -151,36 +132,36 @@ function OwnerPage() {
   // Gate & sensor devices
   const [devices, setDevices] = useState<OwnerDevice[]>(INITIAL_OWNER_DEVICES);
 
+  // Server-backed place settings (pre-booking fee, covered, guard, CCTV, Expected busy day)
+  const [serverPlaces, setServerPlaces] = useState<ServerPlace[]>([]);
+  const [preBookingFee, setPreBookingFee] = useState(20);
+  const [covered, setCovered] = useState(true);
+  const [hasGuard, setHasGuard] = useState(true);
+  const [hasCctv, setHasCctv] = useState(true);
+  const [busyDateInput, setBusyDateInput] = useState(() => new Date().toISOString().slice(0, 10));
+  const [expectedBusyDates, setExpectedBusyDates] = useState<string[]>([]);
+
+  useEffect(() => {
+    void listPlacesServer()
+      .then((list) => {
+        setServerPlaces(list);
+        const match = list.find((p) => p.id === activeLotId) ?? list[0];
+        if (match) {
+          setPreBookingFee(match.preBookingFee);
+          setCovered(match.amenities.covered);
+          setHasGuard(match.amenities.hasGuard);
+          setHasCctv(match.amenities.hasCctv);
+          setExpectedBusyDates(match.expectedBusyDates);
+        }
+      })
+      .catch(() => {});
+  }, [activeLotId]);
+
   const activeLot = lots.find((l) => l.id === activeLotId) ?? lots[0]!;
-  const effectiveFloor = activeLot.floors.includes(activeFloor) ? activeFloor : activeLot.floors[0]!;
-  const floorSlots = useMemo(
-    () => activeLot.slots.filter((s) => s.floor === effectiveFloor),
-    [activeLot.slots, effectiveFloor],
-  );
-  const counts = useMemo(() => countSlots(activeLot.slots), [activeLot.slots]);
-  const occupancyPct = counts.total > 0 ? Math.round(((counts.occupied + counts.reserved) / counts.total) * 100) : 0;
   const allocation = useMemo(
     () => calculateVehicleAllocation(usableArea, twoWheelerPct),
     [usableArea, twoWheelerPct],
   );
-
-  const selectedBay: DemoSlot | null = floorSlots.find((s) => s.id === selectedBayId) ?? floorSlots[0] ?? null;
-  const weeklyTotal = DEMO_WEEKLY_ANALYTICS.reduce((acc, row) => acc + row.revenue, 0);
-  const weeklyBookings = DEMO_WEEKLY_ANALYTICS.reduce((acc, row) => acc + row.bookings, 0);
-
-  const updateBayStatus = (bayId: string, status: SlotVisualStatus) => {
-    setLots((prev) =>
-      prev.map((lot) =>
-        lot.id !== activeLot.id
-          ? lot
-          : {
-              ...lot,
-              slots: lot.slots.map((s) => (s.id === bayId ? { ...s, status } : s)),
-            },
-      ),
-    );
-    toast.success(`Parking spot updated to ${SLOT_STATUS_META[status].label}.`);
-  };
 
   const handleAddProperty = (e: React.FormEvent) => {
     e.preventDefault();
@@ -210,7 +191,7 @@ function OwnerPage() {
     setPropArea("");
     setPropAddress("");
     toast.success(`${newLot.name} submitted for admin verification.`);
-    setTab("bays");
+    setTab("spots");
   };
 
   const handlePingDevice = (id: string) => {
@@ -221,7 +202,7 @@ function OwnerPage() {
   };
 
   return (
-    <div className="min-h-screen bg-pk-canvas pb-20 text-pk-ink md:pb-10">
+    <div className="min-h-screen bg-pk-canvas pb-24 text-pk-ink md:pb-10">
       {/* Header */}
       <header className="sticky top-0 z-40 border-b border-pk-line bg-white/90 backdrop-blur-md">
         <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-3 px-4 sm:px-6">
@@ -236,10 +217,9 @@ function OwnerPage() {
             {(
               [
                 { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
-                { id: "planner", label: "Plan my parking", icon: MapIcon },
-                { id: "property", label: "Add property", icon: Building2 },
-                { id: "bays", label: "Floors & spots", icon: Layers3 },
-                { id: "pricing", label: "Space & charges", icon: SlidersHorizontal },
+                { id: "property", label: "Add & plan", icon: MapIcon },
+                { id: "spots", label: "Spots & charges", icon: Layers3 },
+                { id: "scan", label: "Gate scan", icon: ScanLine },
                 { id: "devices", label: "Gates & sensors", icon: Radio },
               ] as const
             ).map((item) => {
@@ -284,7 +264,6 @@ function OwnerPage() {
                 onClick={() => {
                   setActiveLotId(lot.id);
                   setActiveFloor(lot.floors[0] ?? "B1");
-                  setSelectedBayId(null);
                 }}
                 className={cn(
                   "rounded-full px-3.5 py-1.5 text-xs font-semibold transition",
@@ -299,15 +278,14 @@ function OwnerPage() {
           </div>
         </div>
 
-        {/* Mobile/tablet tab strip */}
-        <div className="mb-5 flex gap-1.5 overflow-x-auto pb-1 lg:hidden">
+        {/* Tablet tab strip (desktop uses top nav; phone uses fixed bottom bar) */}
+        <div className="mb-5 hidden gap-1.5 overflow-x-auto pb-1 md:flex lg:hidden">
           {(
             [
               { id: "dashboard", label: "Dashboard" },
-              { id: "planner", label: "Plan parking" },
-              { id: "property", label: "Add property" },
-              { id: "bays", label: "Spots" },
-              { id: "pricing", label: "Charges" },
+              { id: "property", label: "Add & plan" },
+              { id: "spots", label: "Spots & charges" },
+              { id: "scan", label: "Gate scan" },
               { id: "devices", label: "Gates" },
             ] as const
           ).map((item) => (
@@ -327,9 +305,9 @@ function OwnerPage() {
           ))}
         </div>
 
-        {/* DASHBOARD */}
+        {/* DASHBOARD — Creator Dashboard layout in ParkKaro forest-green theme */}
         {tab === "dashboard" && (
-          <div className="space-y-6">
+          <div className="space-y-5">
             {/* Show waiting-for-approval status for any submitted Plan my parking place */}
             {planRecords.length > 0 && (
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-3xl border border-slot-reserved/40 bg-slot-reserved-bg/65 p-4 sm:p-5">
@@ -360,7 +338,10 @@ function OwnerPage() {
                 </div>
                 <button
                   type="button"
-                  onClick={() => setTab("planner")}
+                  onClick={() => {
+                    setPropertyView("plan");
+                    setTab("property");
+                  }}
                   className="inline-flex items-center gap-1.5 rounded-full bg-pk-green-dark px-4 py-2 text-xs font-semibold text-white cursor-pointer"
                 >
                   <MapIcon className="h-3.5 w-3.5" />
@@ -369,165 +350,82 @@ function OwnerPage() {
               </div>
             )}
 
-            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-              {[
-                { label: "Spots filled", value: `${occupancyPct}%`, sub: `${counts.occupied + counts.reserved}/${counts.total} spots in use`, icon: Layers3 },
-                { label: "Weekly bookings", value: String(weeklyBookings), sub: "Past 7 days", icon: Clock3 },
-                { label: "Weekly earnings", value: formatCurrency(weeklyTotal), sub: "From parking charges", icon: IndianRupee },
-                { label: "Free spots right now", value: String(counts.available), sub: `${counts.blocked} not in use`, icon: CheckCircle2 },
-              ].map((stat) => {
-                const Icon = stat.icon;
-                return (
-                  <div key={stat.label} className="rounded-3xl border border-pk-line bg-card p-5">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-medium text-pk-muted">{stat.label}</span>
-                      <span className="grid h-9 w-9 place-items-center rounded-xl bg-pk-pale text-pk-green-dark">
-                        <Icon className="h-4 w-4" />
-                      </span>
-                    </div>
-                    <p className="mt-3 text-3xl font-bold tracking-tight text-pk-ink">{stat.value}</p>
-                    <p className="mt-1 text-[11px] text-pk-muted">{stat.sub}</p>
-                  </div>
-                );
-              })}
-            </div>
-
-            <div className="grid gap-5 lg:grid-cols-[1.35fr_0.65fr]">
-              <div className="rounded-3xl border border-pk-line bg-card p-5 sm:p-6">
-                <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h2 className="text-base font-bold text-pk-ink">Weekly ₹ revenue</h2>
-                    <p className="text-xs text-pk-muted">Illustrative trend for your selected lot.</p>
-                  </div>
-                  <DemoPill label="Sample chart" />
-                </div>
-                <div className="h-[260px] w-full">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <AreaChart data={DEMO_WEEKLY_ANALYTICS}>
-                      <defs>
-                        <linearGradient id="pkOwnerRev" x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="5%" stopColor="#2f7d69" stopOpacity={0.3} />
-                          <stop offset="95%" stopColor="#2f7d69" stopOpacity={0.02} />
-                        </linearGradient>
-                      </defs>
-                      <CartesianGrid strokeDasharray="3 3" stroke="#d9e6e1" />
-                      <XAxis dataKey="day" tick={{ fontSize: 12, fill: "#5a726d" }} />
-                      <YAxis tick={{ fontSize: 12, fill: "#5a726d" }} tickFormatter={(v) => `₹${v}`} />
-                      <ChartTooltip formatter={(v: number) => [formatCurrency(v), "Revenue"]} />
-                      <Area
-                        type="monotone"
-                        dataKey="revenue"
-                        stroke="#1e594d"
-                        strokeWidth={2.5}
-                        fill="url(#pkOwnerRev)"
-                      />
-                    </AreaChart>
-                  </ResponsiveContainer>
-                </div>
-              </div>
-
-              <div className="rounded-3xl border border-pk-line bg-card p-5 space-y-4">
-                <div className="flex items-center justify-between">
-                  <h2 className="text-base font-bold text-pk-ink">Quick actions</h2>
-                  <DemoPill
-                    label={
-                      activeLot.verificationStatus === "Pending review"
-                        ? "Waiting for approval"
-                        : activeLot.verificationStatus
-                    }
-                  />
-                </div>
-                <div className="space-y-2.5">
-                  <button
-                    type="button"
-                    onClick={() => setTab("planner")}
-                    className="flex w-full items-center justify-between rounded-2xl border border-pk-green/35 bg-pk-pale/55 p-3.5 text-left text-xs font-semibold text-pk-green-dark hover:border-pk-green cursor-pointer"
-                  >
-                    <span className="flex items-center gap-2.5">
-                      <MapIcon className="h-4 w-4 text-pk-green-dark" /> Plan my parking
-                    </span>
-                    <span className="text-pk-green-dark">Top 3 layouts</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setTab("bays")}
-                    className="flex w-full items-center justify-between rounded-2xl border border-pk-line bg-pk-canvas/70 p-3.5 text-left text-xs font-semibold hover:border-pk-green"
-                  >
-                    <span className="flex items-center gap-2.5">
-                      <Ban className="h-4 w-4 text-slot-blocked" /> Mark spots not in use
-                    </span>
-                    <span className="text-pk-muted">{counts.blocked} off</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setTab("pricing")}
-                    className="flex w-full items-center justify-between rounded-2xl border border-pk-line bg-pk-canvas/70 p-3.5 text-left text-xs font-semibold hover:border-pk-green"
-                  >
-                    <span className="flex items-center gap-2.5">
-                      <SlidersHorizontal className="h-4 w-4 text-pk-green" /> Space for bikes and cars
-                    </span>
-                    <span className="text-pk-green-dark">{allocation.twoWheelerPercent}% bikes</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setTab("property")}
-                    className="flex w-full items-center justify-between rounded-2xl border border-pk-line bg-pk-canvas/70 p-3.5 text-left text-xs font-semibold hover:border-pk-green"
-                  >
-                    <span className="flex items-center gap-2.5">
-                      <Plus className="h-4 w-4 text-pk-green" /> Add another property
-                    </span>
-                    <span className="text-pk-muted">Docs</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setTab("devices")}
-                    className="flex w-full items-center justify-between rounded-2xl border border-pk-line bg-pk-canvas/70 p-3.5 text-left text-xs font-semibold hover:border-pk-green"
-                  >
-                    <span className="flex items-center gap-2.5">
-                      <Radio className="h-4 w-4 text-slot-reserved" /> Gate &amp; sensors
-                    </span>
-                    <span className="text-slot-reserved">
-                      {devices.filter((d) => d.status !== "Online").length} alerts
-                    </span>
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* PLAN MY PARKING (reopen from dashboard) */}
-        {tab === "planner" && (
-          <div className="mx-auto max-w-4xl rounded-[2rem] border border-pk-line bg-card p-5 shadow-xs sm:p-8">
-            <PlanMyParkingFlow
-              stepOffset={0}
-              totalSteps={5}
+            <OwnerAnalyticsDashboard
               ownerName={ownerProfile.name}
               ownerPhone={ownerProfile.phone}
-              editingLotId={planRecords.find((r) => r.lotId === activeLot.id)?.lotId}
-              initialDraft={(() => {
-                const match = planRecords.find((r) => r.lotId === activeLot.id) ?? planRecords[0];
-                return match ? draftFromSavedRecord(match) : undefined;
-              })()}
-              onBackFromStart={() => setTab("dashboard")}
-              onSubmitted={(record, lot) => {
-                saveCustomOwnerLot(lot);
-                setPlanRecords((prev) => [record, ...prev.filter((r) => r.lotId !== record.lotId)]);
-                setLots((prev) => [lot, ...prev.filter((l) => l.id !== lot.id)]);
-                setActiveLotId(lot.id);
-                setActiveFloor(lot.floors[0] ?? "B1");
-                setTab("dashboard");
+              lots={lots}
+              planRecords={planRecords}
+              activeLotId={activeLot.id}
+              onSelectLot={(id) => {
+                setActiveLotId(id);
+                const match = lots.find((l) => l.id === id);
+                if (match) setActiveFloor(match.floors[0] ?? "B1");
               }}
+              onNavigateTab={(next) => setTab(normalizeOwnerTab(next))}
             />
           </div>
         )}
 
-        {/* ADD PROPERTY */}
+        {/* MERGED: ADD PROPERTY + PLAN MY PARKING */}
         {tab === "property" && (
-          <form
-            onSubmit={handleAddProperty}
-            className="mx-auto max-w-3xl rounded-3xl border border-pk-line bg-card p-6 sm:p-8 space-y-5"
-          >
+          <div className="space-y-5">
+            <div className="mx-auto flex w-fit items-center gap-1 rounded-full border border-pk-line bg-white p-1 shadow-xs">
+              <button
+                type="button"
+                onClick={() => setPropertyView("plan")}
+                className={cn(
+                  "inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold transition cursor-pointer",
+                  propertyView === "plan"
+                    ? "bg-pk-green-dark text-white"
+                    : "text-pk-muted hover:text-pk-ink",
+                )}
+              >
+                <MapIcon className="h-3.5 w-3.5" />
+                Plan my parking
+              </button>
+              <button
+                type="button"
+                onClick={() => setPropertyView("quick")}
+                className={cn(
+                  "inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold transition cursor-pointer",
+                  propertyView === "quick"
+                    ? "bg-pk-green-dark text-white"
+                    : "text-pk-muted hover:text-pk-ink",
+                )}
+              >
+                <Building2 className="h-3.5 w-3.5" />
+                Quick property form
+              </button>
+            </div>
+
+            {propertyView === "plan" ? (
+              <div className="mx-auto max-w-4xl rounded-[2rem] border border-pk-line bg-card p-5 shadow-xs sm:p-8">
+                <PlanMyParkingFlow
+                  stepOffset={0}
+                  totalSteps={5}
+                  ownerName={ownerProfile.name}
+                  ownerPhone={ownerProfile.phone}
+                  editingLotId={planRecords.find((r) => r.lotId === activeLot.id)?.lotId}
+                  initialDraft={(() => {
+                    const match = planRecords.find((r) => r.lotId === activeLot.id) ?? planRecords[0];
+                    return match ? draftFromSavedRecord(match) : undefined;
+                  })()}
+                  onBackFromStart={() => setTab("dashboard")}
+                  onSubmitted={(record, lot) => {
+                    saveCustomOwnerLot(lot);
+                    setPlanRecords((prev) => [record, ...prev.filter((r) => r.lotId !== record.lotId)]);
+                    setLots((prev) => [lot, ...prev.filter((l) => l.id !== lot.id)]);
+                    setActiveLotId(lot.id);
+                    setActiveFloor(lot.floors[0] ?? "B1");
+                    setTab("dashboard");
+                  }}
+                />
+              </div>
+            ) : (
+              <form
+                onSubmit={handleAddProperty}
+                className="mx-auto max-w-3xl rounded-3xl border border-pk-line bg-card p-6 sm:p-8 space-y-5"
+              >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h2 className="text-xl font-bold text-pk-ink">Add parking property</h2>
@@ -613,109 +511,41 @@ function OwnerPage() {
               </div>
             </div>
 
-            <button
-              type="submit"
-              className="pk-btn-gradient inline-flex h-11 items-center gap-2 rounded-full px-6 text-sm font-semibold text-white"
-            >
-              <ShieldCheck className="h-4 w-4" />
-              Submit for verification
-            </button>
-          </form>
-        )}
-
-        {/* MANAGE FLOORS, ZONES, NUMBERED BAYS & BLOCKED SLOTS */}
-        {tab === "bays" && (
-          <div className="grid gap-5 lg:grid-cols-[1.35fr_0.65fr]">
-            <div className="rounded-3xl border border-pk-line bg-card p-5 sm:p-6">
-              <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <h2 className="text-base font-bold text-pk-ink">Floors and parking spots</h2>
-                  <p className="text-xs text-pk-muted">Tap any spot to change if it is free, taken, booked, or not in use.</p>
-                </div>
-                <div className="flex gap-1.5">
-                  {activeLot.floors.map((floor) => (
-                    <button
-                      key={floor}
-                      type="button"
-                      onClick={() => {
-                        setActiveFloor(floor);
-                        setSelectedBayId(null);
-                      }}
-                      className={cn(
-                        "rounded-full px-3.5 py-1.5 text-xs font-semibold transition",
-                        effectiveFloor === floor
-                          ? "bg-pk-green-dark text-white"
-                          : "border border-pk-line bg-pk-canvas text-pk-muted",
-                      )}
-                    >
-                      {floor}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <FloorSlotGrid
-                slots={floorSlots}
-                selectedSlotId={selectedBay?.id}
-                allowNonAvailableClick
-                onSelectSlot={(slot) => setSelectedBayId(slot.id)}
-              />
-
-              <div className="mt-5 border-t border-pk-line pt-4">
-                <SlotLegend compact />
-              </div>
-            </div>
-
-            {selectedBay && (
-              <div className="h-fit rounded-3xl border border-pk-line bg-card p-5 space-y-4">
-                <div className="flex items-start justify-between">
-                  <div>
-                    <p className="text-[11px] font-semibold uppercase tracking-wider text-pk-muted">
-                      Selected spot
-                    </p>
-                    <h3 className="text-xl font-bold text-pk-ink">{selectedBay.bayNumber}</h3>
-                    <p className="text-xs text-pk-muted">
-                      {selectedBay.zone} · Sensor {selectedBay.sensorId}
-                    </p>
-                  </div>
-                  <span
-                    className={cn(
-                      "rounded-full border px-2.5 py-1 text-[11px] font-semibold",
-                      SLOT_STATUS_META[selectedBay.status].badgeClass,
-                    )}
-                  >
-                    {SLOT_STATUS_META[selectedBay.status].label}
-                  </span>
-                </div>
-
-                <div className="space-y-2 border-t border-pk-line pt-4">
-                  <p className="text-xs font-semibold text-pk-ink">Change spot status</p>
-                  <div className="grid grid-cols-2 gap-2">
-                    {(["available", "occupied", "reserved", "blocked"] as SlotVisualStatus[]).map((status) => (
-                      <button
-                        key={status}
-                        type="button"
-                        onClick={() => updateBayStatus(selectedBay.id, status)}
-                        className={cn(
-                          "rounded-xl border px-3 py-2 text-xs font-semibold transition",
-                          selectedBay.status === status
-                            ? SLOT_STATUS_META[status].badgeClass + " ring-2 ring-pk-green-dark/30"
-                            : "border-pk-line bg-pk-canvas text-pk-ink hover:bg-white",
-                        )}
-                      >
-                        {SLOT_STATUS_META[status].label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
+              <button
+                type="submit"
+                className="pk-btn-gradient inline-flex h-11 items-center gap-2 rounded-full px-6 text-sm font-semibold text-white"
+              >
+                <ShieldCheck className="h-4 w-4" />
+                Submit for verification
+              </button>
+              </form>
             )}
           </div>
         )}
 
-        {/* ALLOCATION (MAX 60% 2W), SLAB TARIFFS, DAILY CAP & HOURS */}
-        {tab === "pricing" && (
-          <div className="grid gap-5 lg:grid-cols-2">
+        {/* MERGED: FLOORS & SPOTS + SPACE & CHARGES */}
+        {tab === "spots" && (
+          <div className="space-y-6">
+            <OwnerSlotManager
+              lot={activeLot}
+              planRecord={planRecords.find((r) => r.lotId === activeLot.id)}
+              activeFloor={activeFloor}
+              onChangeFloor={setActiveFloor}
+              onUpdateLot={(updatedLot) => {
+                setLots((prev) => prev.map((l) => (l.id === updatedLot.id ? updatedLot : l)));
+              }}
+              onUpdatePlanRecord={(updatedRecord) => {
+                setPlanRecords((prev) =>
+                  prev.map((r) => (r.lotId === updatedRecord.lotId ? updatedRecord : r)),
+                );
+              }}
+              onOpenPlanner={() => {
+                setPropertyView("plan");
+                setTab("property");
+              }}
+            />
+
+            <div className="grid gap-5 lg:grid-cols-2">
             {/* Space for bikes and cars */}
             <div className="rounded-3xl border border-pk-line bg-card p-6 space-y-5">
               <div className="flex items-center justify-between">
@@ -836,14 +666,124 @@ function OwnerPage() {
 
               <button
                 type="button"
-                onClick={() => toast.success("Parking charges and hours saved.")}
-                className="pk-btn-gradient h-10 w-full rounded-full text-xs font-semibold text-white"
+                onClick={async () => {
+                  const targetId =
+                    serverPlaces.find((p) => p.id === activeLot.id)?.id ??
+                    serverPlaces[0]?.id;
+                  if (targetId) {
+                    await updatePlaceSettingsServer({
+                      data: { lotId: targetId, preBookingFee, covered, hasGuard, hasCctv },
+                    });
+                  }
+                  toast.success("Parking charges, pre-booking fee, and place options saved.");
+                }}
+                className="pk-btn-gradient h-10 w-full rounded-full text-xs font-semibold text-white cursor-pointer"
               >
                 Save parking charges
               </button>
             </div>
+
+            {/* Pre-booking fee, place features & Expected busy days for Spot Radar */}
+            <div className="rounded-3xl border border-pk-line bg-card p-6 space-y-5 lg:col-span-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-base font-bold text-pk-ink">
+                    Pre-booking fee, features &amp; busy days
+                  </h2>
+                  <p className="text-xs text-pk-muted">
+                    These help drivers compare your place on Spot Radar and book up to 2 hours ahead.
+                  </p>
+                </div>
+                <DemoPill label="Synced to server" />
+              </div>
+
+              <div className="grid gap-4 md:grid-cols-3">
+                <div className="rounded-2xl border border-pk-line bg-pk-canvas/60 p-4 space-y-2">
+                  <Label htmlFor="prebook-fee" className="text-xs font-bold text-pk-ink">
+                    Pre-booking fee (₹)
+                  </Label>
+                  <Input
+                    id="prebook-fee"
+                    type="number"
+                    min={0}
+                    max={200}
+                    value={preBookingFee}
+                    onChange={(e) => setPreBookingFee(Math.max(0, Math.min(200, Number(e.target.value) || 0)))}
+                    className="h-10 rounded-xl font-bold"
+                  />
+                  <p className="text-[11px] text-pk-muted">
+                    Kept if the driver cancels or doesn&apos;t come. Default is ₹20.
+                  </p>
+                </div>
+
+                <div className="rounded-2xl border border-pk-line bg-pk-canvas/60 p-4 space-y-3">
+                  <p className="text-xs font-bold text-pk-ink">Place features</p>
+                  <label className="flex items-center justify-between text-xs">
+                    <span>Covered parking</span>
+                    <Switch checked={covered} onCheckedChange={setCovered} />
+                  </label>
+                  <label className="flex items-center justify-between text-xs">
+                    <span>Security guard</span>
+                    <Switch checked={hasGuard} onCheckedChange={setHasGuard} />
+                  </label>
+                  <label className="flex items-center justify-between text-xs">
+                    <span>CCTV cameras</span>
+                    <Switch checked={hasCctv} onCheckedChange={setHasCctv} />
+                  </label>
+                </div>
+
+                <div className="rounded-2xl border border-pk-line bg-pk-canvas/60 p-4 space-y-3">
+                  <p className="text-xs font-bold text-pk-ink">Mark a day &ldquo;Expected busy&rdquo;</p>
+                  <div className="flex gap-2">
+                    <Input
+                      type="date"
+                      value={busyDateInput}
+                      onChange={(e) => setBusyDateInput(e.target.value)}
+                      className="h-10 rounded-xl text-xs"
+                    />
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const targetId =
+                          serverPlaces.find((p) => p.id === activeLot.id)?.id ??
+                          serverPlaces[0]?.id;
+                        if (!targetId) return;
+                        const res = await updatePlaceSettingsServer({
+                          data: { lotId: targetId, toggleExpectedBusyDate: busyDateInput },
+                        });
+                        if (res.ok) {
+                          setExpectedBusyDates([...res.place.expectedBusyDates]);
+                          toast.success(`Updated Expected busy flag for ${busyDateInput}.`);
+                        }
+                      }}
+                      className="shrink-0 rounded-xl bg-pk-green-dark px-3.5 text-xs font-semibold text-white cursor-pointer"
+                    >
+                      Toggle
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {expectedBusyDates.length === 0 ? (
+                      <span className="text-[11px] text-pk-muted">No days marked busy yet.</span>
+                    ) : (
+                      expectedBusyDates.map((d) => (
+                        <span
+                          key={d}
+                          className="rounded-full bg-slot-occupied-bg px-2.5 py-0.5 text-[11px] font-semibold text-slot-occupied"
+                        >
+                          {d} · Busy
+                        </span>
+                      ))
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+            </div>
           </div>
         )}
+
+        {/* GATE / GUARD SCAN */}
+        {tab === "scan" && <OwnerScanPanel lotId={activeLot.id} />}
 
         {/* GATE & SENSOR STATUS */}
         {tab === "devices" && (
@@ -914,6 +854,78 @@ function OwnerPage() {
           </div>
         )}
       </main>
+
+      {/* Phone-only Bottom Nav with raised center Gate Scan QR button */}
+      <nav
+        aria-label="Owner mobile navigation"
+        className="fixed inset-x-0 bottom-0 z-40 border-t border-pk-line bg-white/95 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur-md md:hidden"
+      >
+        <div className="mx-auto grid max-w-md grid-cols-5 items-end px-1 pt-1">
+          <button
+            type="button"
+            onClick={() => setTab("dashboard")}
+            className={cn(
+              "flex flex-col items-center justify-center gap-0.5 py-1.5 text-[10.5px] font-semibold transition cursor-pointer",
+              tab === "dashboard" ? "text-pk-green-dark" : "text-pk-muted",
+            )}
+          >
+            <LayoutDashboard className={cn("h-5 w-5", tab === "dashboard" && "stroke-[2.4]")} />
+            <span>Home</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setTab("property")}
+            className={cn(
+              "flex flex-col items-center justify-center gap-0.5 py-1.5 text-[10.5px] font-semibold transition cursor-pointer",
+              tab === "property" ? "text-pk-green-dark" : "text-pk-muted",
+            )}
+          >
+            <MapIcon className={cn("h-5 w-5", tab === "property" && "stroke-[2.4]")} />
+            <span>Add</span>
+          </button>
+
+          <div className="flex flex-col items-center -mt-6">
+            <button
+              type="button"
+              aria-label="Gate scan"
+              onClick={() => setTab("scan")}
+              className={cn(
+                "grid h-14 w-14 place-items-center rounded-full text-white shadow-[0_8px_20px_-4px_rgba(21,70,59,0.48)] ring-4 ring-white transition active:scale-95 cursor-pointer",
+                tab === "scan"
+                  ? "bg-pk-green-dark scale-[1.03]"
+                  : "bg-gradient-to-br from-[#2f7d69] to-[#15463b]",
+              )}
+            >
+              <ScanLine className="h-6 w-6" />
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setTab("spots")}
+            className={cn(
+              "flex flex-col items-center justify-center gap-0.5 py-1.5 text-[10.5px] font-semibold transition cursor-pointer",
+              tab === "spots" ? "text-pk-green-dark" : "text-pk-muted",
+            )}
+          >
+            <Layers3 className={cn("h-5 w-5", tab === "spots" && "stroke-[2.4]")} />
+            <span>Spots</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setTab("devices")}
+            className={cn(
+              "flex flex-col items-center justify-center gap-0.5 py-1.5 text-[10.5px] font-semibold transition cursor-pointer",
+              tab === "devices" ? "text-pk-green-dark" : "text-pk-muted",
+            )}
+          >
+            <Radio className={cn("h-5 w-5", tab === "devices" && "stroke-[2.4]")} />
+            <span>Gates</span>
+          </button>
+        </div>
+      </nav>
     </div>
   );
 }

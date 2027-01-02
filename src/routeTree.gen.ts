@@ -14,8 +14,10 @@ import { Route as AdminRouteImport } from './routes/admin'
 import { Route as AdminLoginRouteImport } from './routes/admin-login'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as OwnerRouteImport } from './routes/owner'
+import { Route as RadarRouteImport } from './routes/radar'
 import { Route as SeekerRouteImport } from './routes/seeker'
 import { Route as ParkingLotIdRouteImport } from './routes/parking.$lotId'
+import { Route as SpotLotIdBayCodeRouteImport } from './routes/spot.$lotId.$bayCode'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -42,6 +44,11 @@ const OwnerRoute = OwnerRouteImport.update({
   path: '/owner',
   getParentRoute: () => rootRouteImport,
 } as any)
+const RadarRoute = RadarRouteImport.update({
+  id: '/radar',
+  path: '/radar',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const SeekerRoute = SeekerRouteImport.update({
   id: '/seeker',
   path: '/seeker',
@@ -52,6 +59,11 @@ const ParkingLotIdRoute = ParkingLotIdRouteImport.update({
   path: '/parking/$lotId',
   getParentRoute: () => rootRouteImport,
 } as any)
+const SpotLotIdBayCodeRoute = SpotLotIdBayCodeRouteImport.update({
+  id: '/spot/$lotId/$bayCode',
+  path: '/spot/$lotId/$bayCode',
+  getParentRoute: () => rootRouteImport,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
@@ -59,8 +71,10 @@ export interface FileRoutesByFullPath {
   '/admin-login': typeof AdminLoginRoute
   '/login': typeof LoginRoute
   '/owner': typeof OwnerRoute
+  '/radar': typeof RadarRoute
   '/seeker': typeof SeekerRoute
   '/parking/$lotId': typeof ParkingLotIdRoute
+  '/spot/$lotId/$bayCode': typeof SpotLotIdBayCodeRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -68,8 +82,10 @@ export interface FileRoutesByTo {
   '/admin-login': typeof AdminLoginRoute
   '/login': typeof LoginRoute
   '/owner': typeof OwnerRoute
+  '/radar': typeof RadarRoute
   '/seeker': typeof SeekerRoute
   '/parking/$lotId': typeof ParkingLotIdRoute
+  '/spot/$lotId/$bayCode': typeof SpotLotIdBayCodeRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -78,8 +94,10 @@ export interface FileRoutesById {
   '/admin-login': typeof AdminLoginRoute
   '/login': typeof LoginRoute
   '/owner': typeof OwnerRoute
+  '/radar': typeof RadarRoute
   '/seeker': typeof SeekerRoute
   '/parking/$lotId': typeof ParkingLotIdRoute
+  '/spot/$lotId/$bayCode': typeof SpotLotIdBayCodeRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -89,8 +107,10 @@ export interface FileRouteTypes {
     | '/admin-login'
     | '/login'
     | '/owner'
+    | '/radar'
     | '/seeker'
     | '/parking/$lotId'
+    | '/spot/$lotId/$bayCode'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -98,8 +118,10 @@ export interface FileRouteTypes {
     | '/admin-login'
     | '/login'
     | '/owner'
+    | '/radar'
     | '/seeker'
     | '/parking/$lotId'
+    | '/spot/$lotId/$bayCode'
   id:
     | '__root__'
     | '/'
@@ -107,8 +129,10 @@ export interface FileRouteTypes {
     | '/admin-login'
     | '/login'
     | '/owner'
+    | '/radar'
     | '/seeker'
     | '/parking/$lotId'
+    | '/spot/$lotId/$bayCode'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -117,8 +141,10 @@ export interface RootRouteChildren {
   AdminLoginRoute: typeof AdminLoginRoute
   LoginRoute: typeof LoginRoute
   OwnerRoute: typeof OwnerRoute
+  RadarRoute: typeof RadarRoute
   SeekerRoute: typeof SeekerRoute
   ParkingLotIdRoute: typeof ParkingLotIdRoute
+  SpotLotIdBayCodeRoute: typeof SpotLotIdBayCodeRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -158,6 +184,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof OwnerRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/radar': {
+      id: '/radar'
+      path: '/radar'
+      fullPath: '/radar'
+      preLoaderRoute: typeof RadarRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/seeker': {
       id: '/seeker'
       path: '/seeker'
@@ -172,6 +205,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ParkingLotIdRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/spot/$lotId/$bayCode': {
+      id: '/spot/$lotId/$bayCode'
+      path: '/spot/$lotId/$bayCode'
+      fullPath: '/spot/$lotId/$bayCode'
+      preLoaderRoute: typeof SpotLotIdBayCodeRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
@@ -181,8 +221,10 @@ const rootRouteChildren: RootRouteChildren = {
   AdminLoginRoute: AdminLoginRoute,
   LoginRoute: LoginRoute,
   OwnerRoute: OwnerRoute,
+  RadarRoute: RadarRoute,
   SeekerRoute: SeekerRoute,
   ParkingLotIdRoute: ParkingLotIdRoute,
+  SpotLotIdBayCodeRoute: SpotLotIdBayCodeRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

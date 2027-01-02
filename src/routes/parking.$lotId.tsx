@@ -11,19 +11,21 @@ import {
   Minus,
   Plus,
   QrCode,
+  Radar,
   Receipt,
   ShieldCheck,
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { BookingCheckoutModal } from "@/components/parkkaro/booking-checkout-modal";
 import {
   type AppUiState,
   DemoPill,
   FloorSlotGrid,
-  ParkKaroLogo,
   SlotLegend,
   StateFeedbackCard,
 } from "@/components/parkkaro/parkkaro-shared";
+import { SeekerHeader, SeekerMobileNav } from "@/components/parkkaro/seeker-header";
 import { Input } from "@/components/ui/input";
 import {
   countSlots,
@@ -50,6 +52,17 @@ import {
   saveSeekerBookings,
   saveSeekerLots,
 } from "@/lib/seeker-store";
+import {
+  createBookingOrderServer,
+  getPlaceAvailabilityServer,
+} from "@/lib/parkkaro-api";
+import type {
+  BookingMode,
+  RazorpayOrderView,
+  ServerBooking,
+  ServerPlace,
+  SpotAvailabilityView,
+} from "@/lib/parkkaro-types";
 import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/parking/$lotId")({
@@ -73,11 +86,24 @@ function ParkingLotDetailsPage() {
   const [activeFloor, setActiveFloor] = useState<FloorCode>(() => lot?.floors[0] ?? "B1");
   const [selectedSlotId, setSelectedSlotId] = useState<string | null>(null);
   const [activePhotoIdx, setActivePhotoIdx] = useState(0);
-  const [arrivalTime, setArrivalTime] = useState("10:30");
+  const [bookingMode, setBookingMode] = useState<BookingMode>("now");
+  const [arrivalDateTime, setArrivalDateTime] = useState(() => {
+    const d = new Date(Date.now() + 30 * 60_000);
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  });
   const [durationHours, setDurationHours] = useState(3);
   const [uiState, setUiState] = useState<AppUiState>("normal");
 
-  // Re-sync from sessionStorage on client mount (handles real OpenStreetMap search results)
+  // Server-backed availability, Razorpay test mode order & checkout modal
+  const [serverPlace, setServerPlace] = useState<ServerPlace | null>(null);
+  const [serverSpots, setServerSpots] = useState<SpotAvailabilityView[]>([]);
+  const [checkoutOrder, setCheckoutOrder] = useState<RazorpayOrderView | null>(null);
+  const [pendingServerBooking, setPendingServerBooking] = useState<ServerBooking | null>(null);
+  const [checkoutOpen, setCheckoutOpen] = useState(false);
+  const [creatingOrder, setCreatingOrder] = useState(false);
+
+  // Re-sync from server and sessionStorage on client mount
   useEffect(() => {
     const resolved = findSeekerLotById(lotId);
     setLot(resolved);
@@ -93,6 +119,79 @@ function ParkingLotDetailsPage() {
     setPlate(storedVehicle.plate);
     setModelName(storedVehicle.model);
   }, [lotId]);
+
+  useEffect(() => {
+    let active = true;
+    const loadServerAvailability = async () => {
+      try {
+        const arrivalIso =
+          bookingMode === "later" ? new Date(arrivalDateTime).toISOString() : new Date().toISOString();
+        const res = await getPlaceAvailabilityServer({
+          data: { lotId, arrivalTimeIso: arrivalIso, durationHours },
+        });
+        if (!active) return;
+        if (res) {
+          setServerPlace(res.place);
+          setServerSpots(res.spots);
+          // Populate lot card directly from server if user opened a server-only Mandya place
+          setLot((prev) =>
+            prev && prev.id === res.place.id
+              ? prev
+              : {
+                  id: res.place.id,
+                  name: res.place.name,
+                  area: res.place.area,
+                  city: res.place.city,
+                  address: res.place.address,
+                  distanceKm: 0.2,
+                  driveMins: 2,
+                  walkMins: 3,
+                  hours: res.place.hours,
+                  is24x7: res.place.is24x7,
+                  photos: res.place.photos,
+                  amenities: [
+                    ...(res.place.amenities.covered ? ["Covered"] : []),
+                    ...(res.place.amenities.hasGuard ? ["Security guard"] : []),
+                    ...(res.place.amenities.hasCctv ? ["CCTV"] : []),
+                  ],
+                  directions: res.place.directions,
+                  gracePeriodMins: res.place.gracePeriodMins,
+                  noShowRule: "We refund your parking charge and keep the pre-booking fee.",
+                  overstayRule: "Extra time must be paid before exit.",
+                  mapX: 50,
+                  mapY: 50,
+                  lat: res.place.lat,
+                  lng: res.place.lng,
+                  tariffs: res.place.tariffs,
+                  twoWheelerPercent: 45,
+                  floors: res.place.floors,
+                  gateName: res.place.gateName,
+                  verificationStatus: "Verified",
+                  ownerName: res.place.ownerName,
+                  slots: res.place.spots.map((s) => ({
+                    id: s.id,
+                    bayNumber: s.bayNumber,
+                    floor: s.floor,
+                    zone: s.zone,
+                    category: s.category,
+                    status: s.status,
+                    sensorId: `SNS-${s.bayNumber}`,
+                  })),
+                },
+          );
+        } else {
+          setServerPlace(null);
+          setServerSpots([]);
+        }
+      } catch {
+        // leave existing client state
+      }
+    };
+    void loadServerAvailability();
+    return () => {
+      active = false;
+    };
+  }, [lotId, bookingMode, arrivalDateTime, durationHours]);
 
   const effectiveFloor = lot
     ? lot.floors.includes(activeFloor)
@@ -123,9 +222,16 @@ function ParkingLotDetailsPage() {
     availableOnFloor[0] ??
     null;
 
-  const estimatedTotal = lot
+  const preBookingFee =
+    bookingMode === "later" ? (serverPlace?.preBookingFee ?? 20) : 0;
+  const parkingChargeTotal = lot
     ? calculateParkingCharge(durationHours, lot.tariffs[vehicle])
     : 0;
+  const estimatedTotal = parkingChargeTotal + preBookingFee;
+
+  const selectedServerAvailability = selectedSlot
+    ? serverSpots.find((s) => s.bayNumber === selectedSlot.bayNumber) ?? null
+    : null;
 
   const handleVehicleChange = (nextVehicle: VehicleCategory) => {
     setVehicle(nextVehicle);
@@ -133,7 +239,7 @@ function ParkingLotDetailsPage() {
     saveActiveVehicle({ category: nextVehicle, plate, model: modelName });
   };
 
-  const handleConfirmBooking = () => {
+  const handleConfirmBooking = async () => {
     if (!lot) return;
     if (uiState === "offline") {
       toast.error("You're offline — new bookings pause until reconnected. Saved QR pass still works.");
@@ -144,11 +250,43 @@ function ParkingLotDetailsPage() {
       return;
     }
 
+    // If this is a server-backed ParkKaro place, go through server validation + Razorpay test checkout
+    if (serverPlace) {
+      setCreatingOrder(true);
+      try {
+        const res = await createBookingOrderServer({
+          data: {
+            lotId: serverPlace.id,
+            bayNumber: selectedSlot.bayNumber,
+            category: vehicle,
+            plate: plate || "KA 03 MQ 4821",
+            mode: bookingMode,
+            arrivalTimeIso:
+              bookingMode === "later" ? new Date(arrivalDateTime).toISOString() : undefined,
+            durationHours,
+          },
+        });
+        if (!res.ok) {
+          toast.error(res.error);
+          return;
+        }
+        setPendingServerBooking(res.booking);
+        setCheckoutOrder(res.order);
+        setCheckoutOpen(true);
+      } catch {
+        toast.error("Could not start payment. Please try again.");
+      } finally {
+        setCreatingOrder(false);
+      }
+      return;
+    }
+
+    // Client fallback for non-server OpenStreetMap mapped places
     const existingBookings = loadSeekerBookings();
     const formattedArrival = new Intl.DateTimeFormat("en-IN", {
       hour: "2-digit",
       minute: "2-digit",
-    }).format(new Date(`2027-01-01T${arrivalTime}:00`));
+    }).format(new Date(arrivalDateTime));
 
     const newBooking: SeekerBookingRecord = {
       id: `PK-${4083 + existingBookings.length}`,
@@ -160,7 +298,7 @@ function ParkingLotDetailsPage() {
       zone: selectedSlot.zone,
       category: vehicle,
       plate,
-      arrivalTime: `Today, ${formattedArrival}`,
+      arrivalTime: bookingMode === "later" ? `Later, ${formattedArrival}` : `Now, ${formattedArrival}`,
       durationHours,
       baseAmount: lot.tariffs[vehicle].baseAmount,
       totalAmount: estimatedTotal,
@@ -171,7 +309,6 @@ function ParkingLotDetailsPage() {
       offlineSaved: true,
     };
 
-    // Mark spot as booked in shared session state
     const updatedLots = loadSeekerLots().map((item) =>
       item.id !== lot.id
         ? item
@@ -195,59 +332,14 @@ function ParkingLotDetailsPage() {
   };
 
   return (
-    <div className="min-h-screen bg-pk-canvas pb-20 text-pk-ink md:pb-10">
-      {/* Top header matching Seeker page */}
-      <header className="sticky top-0 z-40 border-b border-pk-line bg-white/90 backdrop-blur-md">
-        <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-3 px-4 sm:px-6">
-          <div className="flex items-center gap-3">
-            <Link to="/">
-              <ParkKaroLogo size="sm" />
-            </Link>
-            <DemoPill label="Seeker" className="hidden sm:inline-flex" />
-          </div>
-
-          <nav className="hidden items-center gap-1 rounded-full border border-pk-line bg-pk-canvas p-1 md:flex">
-            <Link
-              to="/seeker"
-              search={{ tab: "explore" }}
-              className="inline-flex items-center gap-1.5 rounded-full bg-pk-green-dark px-4 py-1.5 text-xs font-semibold text-white transition"
-            >
-              <MapIcon className="h-3.5 w-3.5" />
-              Find parking
-            </Link>
-            <Link
-              to="/seeker"
-              search={{ tab: "pass" }}
-              className="inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-semibold text-pk-muted transition hover:text-pk-ink"
-            >
-              <QrCode className="h-3.5 w-3.5" />
-              Active pass
-            </Link>
-            <Link
-              to="/seeker"
-              search={{ tab: "history" }}
-              className="inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-semibold text-pk-muted transition hover:text-pk-ink"
-            >
-              <Receipt className="h-3.5 w-3.5" />
-              History &amp; receipts
-            </Link>
-          </nav>
-
-          <Link
-            to="/seeker"
-            search={{ tab: "explore" }}
-            className="inline-flex items-center gap-2 rounded-full border border-pk-line bg-pk-pale/55 px-3 py-1.5 text-xs font-semibold text-pk-green-dark transition hover:bg-pk-pale"
-          >
-            {vehicle === "two-wheeler" ? (
-              <Bike className="h-3.5 w-3.5" />
-            ) : (
-              <CarFront className="h-3.5 w-3.5" />
-            )}
-            <span className="hidden sm:inline">{plate}</span>
-            <span className="sm:hidden">{vehicle === "two-wheeler" ? "Bike" : "Car"}</span>
-          </Link>
-        </div>
-      </header>
+    <div className="min-h-screen bg-pk-canvas pb-24 text-pk-ink md:pb-10">
+      {/* Shared Seeker Header */}
+      <SeekerHeader
+        active="explore"
+        vehicle={vehicle}
+        plate={plate}
+        onChangeVehicle={handleVehicleChange}
+      />
 
       <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6">
         {/* Back button */}
@@ -465,11 +557,39 @@ function ParkingLotDetailsPage() {
                 <div className="flex items-center justify-between border-b border-pk-line pb-4">
                   <div>
                     <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-pk-green">
-                      Book now
+                      {bookingMode === "now" ? "Park now" : "Book for later"}
                     </p>
                     <h2 className="text-lg font-bold text-pk-ink">Book your parking spot</h2>
                   </div>
-                  <DemoPill label="Instant pass" />
+                  <DemoPill label={serverPlace ? "Razorpay Test" : "Instant pass"} />
+                </div>
+
+                {/* Park now / Book for later toggle */}
+                <div className="mt-4 grid grid-cols-2 gap-1 rounded-2xl border border-pk-line bg-pk-canvas p-1">
+                  <button
+                    type="button"
+                    onClick={() => setBookingMode("now")}
+                    className={cn(
+                      "rounded-xl py-2 text-xs font-semibold transition cursor-pointer",
+                      bookingMode === "now"
+                        ? "bg-pk-green-dark text-white"
+                        : "text-pk-muted hover:text-pk-ink",
+                    )}
+                  >
+                    Park now
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBookingMode("later")}
+                    className={cn(
+                      "rounded-xl py-2 text-xs font-semibold transition cursor-pointer",
+                      bookingMode === "later"
+                        ? "bg-pk-green-dark text-white"
+                        : "text-pk-muted hover:text-pk-ink",
+                    )}
+                  >
+                    Book for later
+                  </button>
                 </div>
 
                 <div className="mt-4 space-y-4">
@@ -483,24 +603,41 @@ function ParkingLotDetailsPage() {
                         {selectedSlot ? selectedSlot.zone : "Lot full"}
                       </span>
                     </div>
+                    {selectedServerAvailability?.freeUntilIso && (
+                      <p className="mt-1.5 text-[11px] font-semibold text-slot-reserved">
+                        Free until{" "}
+                        {new Intl.DateTimeFormat("en-IN", {
+                          hour: "numeric",
+                          minute: "2-digit",
+                          hour12: true,
+                        }).format(new Date(selectedServerAvailability.freeUntilIso))}
+                      </p>
+                    )}
+                    {selectedServerAvailability && !selectedServerAvailability.isAvailableForWindow && (
+                      <p className="mt-1.5 text-[11px] font-semibold text-slot-occupied">
+                        {selectedServerAvailability.blockedReason}
+                      </p>
+                    )}
                   </div>
 
-                  <div className="grid grid-cols-2 gap-3">
-                    <div>
-                      <label
-                        htmlFor="lot-arrival-time"
-                        className="mb-1.5 block text-[11px] font-semibold uppercase tracking-wider text-pk-muted"
-                      >
-                        Arrival
-                      </label>
-                      <Input
-                        id="lot-arrival-time"
-                        type="time"
-                        value={arrivalTime}
-                        onChange={(e) => setArrivalTime(e.target.value)}
-                        className="h-10 rounded-xl text-xs font-semibold"
-                      />
-                    </div>
+                  <div className="space-y-3">
+                    {bookingMode === "later" && (
+                      <div>
+                        <label
+                          htmlFor="lot-arrival-time"
+                          className="mb-1.5 block text-[11px] font-semibold uppercase tracking-wider text-pk-muted"
+                        >
+                          Arrival (up to 2 hours from now)
+                        </label>
+                        <Input
+                          id="lot-arrival-time"
+                          type="datetime-local"
+                          value={arrivalDateTime}
+                          onChange={(e) => setArrivalDateTime(e.target.value)}
+                          className="h-10 rounded-xl text-xs font-semibold"
+                        />
+                      </div>
+                    )}
                     <div>
                       <span className="mb-1.5 block text-[11px] font-semibold uppercase tracking-wider text-pk-muted">
                         Duration
@@ -532,12 +669,15 @@ function ParkingLotDetailsPage() {
                   {/* Price breakdown */}
                   <div className="rounded-2xl border border-pk-line bg-pk-pale/35 p-3.5">
                     <div className="flex items-center justify-between text-xs text-pk-muted">
-                      <span>
-                        Price for first {lot.tariffs[vehicle].baseHours}{" "}
-                        {lot.tariffs[vehicle].baseHours === 1 ? "hour" : "hours"}
-                      </span>
-                      <span>{formatCurrency(lot.tariffs[vehicle].baseAmount)}</span>
+                      <span>Parking charge ({durationHours}h)</span>
+                      <span>{formatCurrency(parkingChargeTotal)}</span>
                     </div>
+                    {preBookingFee > 0 && (
+                      <div className="mt-1 flex items-center justify-between text-xs text-pk-muted">
+                        <span>Pre-booking fee</span>
+                        <span>{formatCurrency(preBookingFee)}</span>
+                      </div>
+                    )}
                     <div className="mt-1 flex items-center justify-between text-xs text-pk-muted">
                       <span>Most you pay in a day</span>
                       <span>{formatCurrency(lot.tariffs[vehicle].dailyMaximum)}</span>
@@ -556,23 +696,23 @@ function ParkingLotDetailsPage() {
                       <ShieldCheck className="h-3.5 w-3.5 text-pk-green" /> Simple rules
                     </p>
                     <p>
-                      <strong className="text-pk-ink">Free wait time:</strong> {lot.gracePeriodMins} mins after arrival time.
+                      <strong className="text-pk-ink">10-minute gap:</strong> Kept between every two bookings.
                     </p>
                     <p>
-                      <strong className="text-pk-ink">Booked but didn&apos;t come:</strong> {lot.noShowRule}
+                      <strong className="text-pk-ink">Cancel or didn&apos;t come:</strong> We refund the parking charge and keep the pre-booking fee.
                     </p>
                     <p>
-                      <strong className="text-pk-ink">Extra time:</strong> {lot.overstayRule}
+                      <strong className="text-pk-ink">Extra time:</strong> Paid before exit.
                     </p>
                   </div>
 
                   <button
                     type="button"
-                    onClick={handleConfirmBooking}
-                    disabled={!selectedSlot || uiState === "offline"}
+                    onClick={() => void handleConfirmBooking()}
+                    disabled={!selectedSlot || uiState === "offline" || creatingOrder}
                     className="pk-btn-gradient flex h-12 w-full items-center justify-center gap-2 rounded-full text-sm font-semibold text-white transition hover:-translate-y-0.5 disabled:opacity-50 disabled:hover:translate-y-0 cursor-pointer"
                   >
-                    Confirm &amp; get QR pass
+                    {creatingOrder ? "Starting payment…" : `Pay ${formatCurrency(estimatedTotal)} & get pass`}
                     <ArrowRight className="h-4 w-4" />
                   </button>
                 </div>
@@ -582,33 +722,26 @@ function ParkingLotDetailsPage() {
         )}
       </main>
 
-      {/* Mobile Bottom Nav */}
-      <nav className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-3 border-t border-pk-line bg-white/95 py-2 backdrop-blur-md md:hidden">
-        <Link
-          to="/seeker"
-          search={{ tab: "explore" }}
-          className="flex flex-col items-center gap-1 text-[10px] font-semibold text-pk-green-dark"
-        >
-          <MapIcon className="h-5 w-5" />
-          Explore
-        </Link>
-        <Link
-          to="/seeker"
-          search={{ tab: "pass" }}
-          className="flex flex-col items-center gap-1 text-[10px] font-semibold text-pk-muted"
-        >
-          <QrCode className="h-5 w-5" />
-          QR Pass
-        </Link>
-        <Link
-          to="/seeker"
-          search={{ tab: "history" }}
-          className="flex flex-col items-center gap-1 text-[10px] font-semibold text-pk-muted"
-        >
-          <Receipt className="h-5 w-5" />
-          Receipts
-        </Link>
-      </nav>
+      {/* Shared Mobile Bottom Nav */}
+      <SeekerMobileNav active="explore" />
+
+      <BookingCheckoutModal
+        open={checkoutOpen}
+        onOpenChange={setCheckoutOpen}
+        order={checkoutOrder}
+        summaryTitle={`${lot?.name ?? "ParkKaro"} · Spot ${selectedSlot?.bayNumber ?? ""} · ${durationHours}h`}
+        parkingCharge={pendingServerBooking?.parkingCharge ?? parkingChargeTotal}
+        preBookingFee={pendingServerBooking?.preBookingFee ?? preBookingFee}
+        onSuccess={({ booking, pass }) => {
+          toast.success(
+            pass
+              ? `Payment confirmed! Backup code: ${pass.backupCode}`
+              : `Spot ${booking.bayNumber} confirmed!`,
+          );
+          void navigate({ to: "/seeker", search: { tab: "pass" } });
+        }}
+        onFailed={(msg) => toast.error(msg)}
+      />
     </div>
   );
 }
